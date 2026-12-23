@@ -18,6 +18,30 @@ def _text(result):
                    if getattr(c, "type", "") == "text")
 
 
+def _is_error(result):
+    """The flag as sent on the wire: the attribute is `isError` on mcp 1.x and
+    `is_error` on 2.x, but both serialize to `isError`."""
+    return result.model_dump(by_alias=True)["isError"]
+
+
+def _ok(result):
+    """The payload of a call that succeeded by both signals. Tests expecting an
+    empty answer need this: `.get("results", []) == []` also accepts an
+    {"error": ...} payload."""
+    payload = json.loads(_text(result))
+    assert _is_error(result) is False, payload
+    assert "error" not in payload
+    return payload
+
+
+def _failed(result):
+    """The message of a call that failed by both signals."""
+    payload = json.loads(_text(result))
+    assert _is_error(result) is True, payload
+    assert set(payload) == {"error"}
+    return payload["error"]
+
+
 def test_server_imports_against_installed_mcp_major():
     """#69: mcp 2.0 renamed FastMCP -> MCPServer and moved it to
     mcp.server.mcpserver with no back-compat alias, which broke every fresh
@@ -82,28 +106,28 @@ def test_mcp_stdio_roundtrip(tmp_path):
                 tools = {t.name for t in (await session.list_tools()).tools}
                 assert EXPECTED_TOOLS <= tools
 
-                created = json.loads(_text(await session.call_tool(
+                created = _ok(await session.call_tool(
                     "remember",
                     {"type": "user", "title": "Prefers TDD",
                      "body": "Tests first, evidence before done.",
-                     "tags": "blog-journal,proj:tether"})))
+                     "tags": "blog-journal,proj:tether"}))
                 assert created["action"] == "created"
 
-                recall_result = json.loads(_text(await session.call_tool(
-                    "recall", {"query": "tests"})))
-                hits = recall_result.get("results", [])
+                recall_result = _ok(await session.call_tool(
+                    "recall", {"query": "tests"}))
+                hits = recall_result["results"]
                 assert any(h["title"] == "Prefers TDD" for h in hits)
 
                 # #50: exact tag filter, standalone (no query)
-                tag_result = json.loads(_text(await session.call_tool(
-                    "recall", {"tags": "blog-journal,proj:tether"})))
-                tag_hits = tag_result.get("results", [])
+                tag_result = _ok(await session.call_tool(
+                    "recall", {"tags": "blog-journal,proj:tether"}))
+                tag_hits = tag_result["results"]
                 assert any(h["title"] == "Prefers TDD" for h in tag_hits)
 
                 # a superstring tag must not match ("proj:tether" != "proj:tether2")
-                no_match = json.loads(_text(await session.call_tool(
-                    "recall", {"tags": "proj:tether2"})))
-                assert no_match.get("results", []) == []
+                no_match = _ok(await session.call_tool(
+                    "recall", {"tags": "proj:tether2"}))
+                assert no_match["results"] == []
 
                 # boot index resource reflects the write
                 res = await session.read_resource("tether://memory-index")
@@ -296,17 +320,17 @@ def test_mcp_forget_is_soft_delete(tmp_path):
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
-                created = json.loads(_text(await session.call_tool(
-                    "remember", {"type": "user", "title": "A", "body": "b"})))
+                created = _ok(await session.call_tool(
+                    "remember", {"type": "user", "title": "A", "body": "b"}))
                 mid = created["id"]
 
-                forgotten = json.loads(_text(await session.call_tool(
-                    "forget", {"id": mid})))
+                forgotten = _ok(await session.call_tool(
+                    "forget", {"id": mid}))
                 assert forgotten == {"forgotten": mid, "existed": True}
 
-                recall_result = json.loads(_text(await session.call_tool(
-                    "recall", {"query": "A"})))
-                assert recall_result.get("results", []) == []
+                recall_result = _ok(await session.call_tool(
+                    "recall", {"query": "A"}))
+                assert recall_result["results"] == []
 
                 res = await session.read_resource("tether://status")
                 status = json.loads(
@@ -754,3 +778,75 @@ def test_err_passes_only_agent_errors_through():
         msg = server._err(internal)["error"]
         assert msg.endswith("operation failed; see server log")
         assert "memory.db" not in msg and "Expecting" not in msg
+
+
+def _call_tools(calls, **extra_env):
+    """Results of `calls` ((tool, arguments) pairs) made in one stdio session."""
+    env = dict(os.environ, TETHER_DEVICE_ID="ci", TETHER_SEMANTIC="0", **extra_env)
+    env.pop("TETHER_SYNC_URL", None)
+    env.pop("TETHER_SYNC_TOKEN", None)
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "tether.server"], env=env)
+
+    async def run():
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                return [await session.call_tool(name, args) for name, args in calls]
+
+    return asyncio.run(run())
+
+
+def test_rejected_calls_set_the_mcp_error_flag(tmp_path):
+    """#171: a refused call returned {"error": ...} with `isError: false`, so a
+    client relying on protocol status took a failed save for a successful one.
+    The actionable message must still arrive verbatim, as JSON."""
+    bad_type, bad_query, bad_link, after = _call_tools([
+        ("remember", {"type": "incorrect", "title": "t", "body": "b"}),
+        ("recall", {"query": "t", "type": "incorrect"}),
+        ("link", {"id_a": 98, "id_b": 99}),
+        ("recall", {"query": "t"}),
+    ], TETHER_DB=str(tmp_path / "mem.db"))
+
+    for result in (bad_type, bad_query):
+        message = _failed(result)
+        assert message.startswith("type must be one of")
+        assert "'incorrect'" in message
+    assert _failed(bad_link) == "no memory with id 98"
+    assert _ok(after)["results"] == []      # the refused save stored nothing
+
+
+def test_internal_failures_set_the_flag_without_leaking(tmp_path):
+    """#171 + #106: an unusable database fails every verb, `recall` included -
+    never an empty result - and says nothing about paths or SQL."""
+    db = tmp_path / "private-dir"
+    db.mkdir()                              # a directory can't be opened as a DB
+    results = _call_tools([
+        ("remember", {"type": "user", "title": "t", "body": "b"}),
+        ("recall", {"query": "t"}),
+        ("recall", {"id": 1}),
+        ("link", {"id_a": 1, "id_b": 2}),
+        ("forget", {"id": 1}),
+        ("dismiss_cluster", {"id_a": 1, "id_b": 2}),
+    ], TETHER_DB=str(db), TETHER_CRYSTALLIZE="1")
+
+    for result in results:
+        assert _failed(result) == "OperationalError: operation failed; see server log"
+
+
+def test_negative_answers_are_not_errors(tmp_path):
+    """#171: finding nothing is a successful answer, and so is a memory whose
+    own text talks about errors."""
+    no_hits, no_id, not_there, saved, found = _call_tools([
+        ("recall", {"query": "nothing"}),
+        ("recall", {"id": 99}),
+        ("forget", {"id": 99}),
+        ("remember", {"type": "user", "title": "error", "body": '{"error": "x"}'}),
+        ("recall", {"query": "error"}),
+    ], TETHER_DB=str(tmp_path / "mem.db"))
+
+    assert _ok(no_hits) == {"results": []}
+    assert _ok(no_id) == {"results": []}
+    assert _ok(not_there) == {"forgotten": 99, "existed": False}
+    assert _ok(saved)["action"] == "created"
+    assert [h["title"] for h in _ok(found)["results"]] == ["error"]

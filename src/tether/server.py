@@ -11,6 +11,7 @@ Run it as an MCP stdio server:
     python -m tether.server     # or as a module
 """
 
+import functools
 import json
 import sys
 import threading
@@ -23,6 +24,8 @@ try:
     from mcp.server.mcpserver import MCPServer
 except ImportError:  # pragma: no cover - exercised by whichever mcp is installed
     from mcp.server.fastmcp import FastMCP as MCPServer
+
+from mcp.types import CallToolResult, TextContent
 
 from . import config
 from .store import AgentError, Store
@@ -50,6 +53,36 @@ def _err(e: Exception) -> dict:
         return {"error": str(e)}
     sys.stderr.write(f"tether: {type(e).__name__}: {e}\n")
     return {"error": f"{type(e).__name__}: operation failed; see server log"}
+
+
+def _tool(fn):
+    """Register `fn` as an MCP tool whose failures are failures on the wire.
+
+    The verbs below report failure by returning `_err`'s {"error": ...} dict.
+    Handed to the SDK as is, that is an ordinary return value and goes out as
+    `isError: false`, so a client that trusts the protocol flag records a
+    failed save as a successful one (#171). Only a top-level `error` key means
+    failure: no verb uses one on success, and an empty recall or a forget of an
+    unknown id is an answer, not an error.
+
+    Raising the SDK's ToolError would set the flag too, but both majors prefix
+    its text with "Error executing tool ...", so the payload would stop being
+    JSON. Building the result directly keeps it; the SDK passes that through
+    since mcp 1.19, hence the floor in pyproject.toml.
+
+    Returns `fn` itself, so calling a verb from Python still gives a dict.
+    """
+    @functools.wraps(fn)
+    def call(*args, **kwargs):
+        payload = fn(*args, **kwargs)
+        if "error" not in payload:
+            return payload
+        text = json.dumps(payload, ensure_ascii=False)
+        return CallToolResult(content=[TextContent(type="text", text=text)],
+                              isError=True)
+
+    mcp.tool()(call)
+    return fn
 
 
 _store = None
@@ -113,7 +146,7 @@ def _get_store() -> Store:
     return _store
 
 
-@mcp.tool()
+@_tool
 def remember(type: str, title: str, body: str,
              tags: str = "", links: list | None = None,
              crystallizes: list | None = None) -> dict:
@@ -164,7 +197,7 @@ def remember(type: str, title: str, body: str,
         return _err(e)
 
 
-@mcp.tool()
+@_tool
 def recall(query: str = "", type: str | None = None, limit: int = 20,
            budget: int | None = None, session: str | None = None,
            tags: str | None = None, id: int | None = None,
@@ -221,7 +254,7 @@ def recall(query: str = "", type: str | None = None, limit: int = 20,
         return _err(e)
 
 
-@mcp.tool()
+@_tool
 def link(id_a: int, id_b: int) -> dict:
     """Create a bidirectional link between two memories by id."""
     try:
@@ -243,7 +276,7 @@ def dismiss_cluster(id_a: int, id_b: int) -> dict:
         return _err(e)
 
 
-@mcp.tool()
+@_tool
 def forget(id: int) -> dict:
     """Soft-delete a memory by id: marks it no longer current (excluded from
     recall/the boot index) but keeps the row, reversibly, like consolidation
@@ -337,7 +370,7 @@ def _register_crystallization_surface() -> bool:
     """
     if not config.crystallize_enabled():
         return False
-    mcp.tool()(dismiss_cluster)
+    _tool(dismiss_cluster)
     mcp.resource("tether://crystallization")(crystallization)
     return True
 

@@ -491,7 +491,9 @@ and what it is asked, as untrusted:
 - **Requests are bounded:** `limit`, `budget`, the number of tag filters and
   the number of distinct query words all have ceilings well above real use.
 - **Errors meant for the agent are plain messages;** anything internal is
-  logged to the server's stderr and returned as a generic failure.
+  logged to the server's stderr and returned as a generic failure. Either way
+  the tool call is marked `isError` and its text is `{"error": "..."}`; finding
+  nothing is a normal, successful answer.
 - **Files are private.** A new database is created `0600`, a directory
   tether creates `0700`, and `tether export -o` writes a `0600` file. An
   existing database keeps its owner and group access and only loses access
