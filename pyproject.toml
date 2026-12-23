@@ -20,7 +20,9 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Database",
 ]
-dependencies = ["mcp>=1.0"]
+# 1.19 is the first mcp that passes a tool's own CallToolResult through, which
+# is how a failed call sets isError and keeps its JSON payload (#171).
+dependencies = ["mcp>=1.19"]
 
 [project.optional-dependencies]
 # Mainline libsql supersedes libsql-experimental, which is frozen at 0.0.55
