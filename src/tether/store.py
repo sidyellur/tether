@@ -1650,6 +1650,10 @@ class Store:
             raise AgentError("links must be a list of memory ids")
         if crystallizes is not None and not isinstance(crystallizes, (list, tuple)):
             raise AgentError("crystallizes must be a list of memory ids")
+        if self._crystallize and crystallizes and not self._graph.enabled:
+            raise AgentError(
+                "Cannot save a principle without its source links. "
+                "Set TETHER_ASSOC=1 and restart, or omit crystallizes to save a plain memory.")
         return self._write_with_replica_fallback(
             lambda: self._remember_impl(type, title, body, tags, links,
                                         crystallizes, _any_title_length,
