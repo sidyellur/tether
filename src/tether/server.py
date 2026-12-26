@@ -179,7 +179,8 @@ def remember(type: str, title: str, body: str,
             failing the whole call (see `dropped_links` below) - a bad link id
             is a poor reason to lose the memory itself.
         crystallizes: optional list of source memory ids this memory abstracts;
-            links it over them as a crystallized principle (needs TETHER_CRYSTALLIZE).
+            ignored unless TETHER_CRYSTALLIZE is on. With crystallization on,
+            a nonempty list requires TETHER_ASSOC or the save is refused.
             Non-integer values, this memory's own id, and ids that don't
             resolve to a current memory are silently dropped and reported
             back rather than applied.

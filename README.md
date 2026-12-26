@@ -320,6 +320,12 @@ usage (semantic similarity fills out membership), so this finds *"these belong
 together"* structure, not mere topical similarity. tether finds the structure;
 your agent supplies the words.
 
+Naming a principle needs the graph (on by default). With
+`TETHER_CRYSTALLIZE=1` and `TETHER_ASSOC=0`, `remember` rejects a nonempty
+`crystallizes` list before creating or updating the memory. Set `TETHER_ASSOC=1`
+and restart to keep the source links, or omit `crystallizes` to save a plain
+memory. With crystallization off, `remember` ignores the list.
+
 A crystallized principle becomes a boot-index hub and is reachable from its
 sources in recall. Note: this makes "named" a third importance signal alongside
 "used" and "linked" — deliberate, since an agent judging something
@@ -329,7 +335,7 @@ principle-worthy is a strong signal.
 
 | Tool | What it does |
 |---|---|
-| `remember(type, title, body, tags?, links?, crystallizes?)` | Save a memory; upserts on `type`+`title` so facts refine rather than duplicate. `crystallizes=[ids]` writes it as a principle over those sources (needs `TETHER_CRYSTALLIZE`) |
+| `remember(type, title, body, tags?, links?, crystallizes?)` | Save a memory; upserts on `type`+`title` so facts refine rather than duplicate. `crystallizes=[ids]` writes it as a principle over those sources (needs `TETHER_CRYSTALLIZE` and `TETHER_ASSOC`) |
 | `recall(query?, type?, limit?, budget?, session?, tags?, id?, full?)` | Hybrid keyword + semantic search, then follows the usage graph to related memories; returns id/type/title/body/tags/updated_at + a `via` receipt. `body` is a **query-centered excerpt** — see [Excerpts](#excerpts) — with `id=N` fetching one memory whole. `tags` is an exact-match filter (a memory must carry every listed tag); combine it with `query`, or omit `query` for a guaranteed-complete tag lookup |
 | `link(id_a, id_b)` | Bidirectional link between two memories |
 | `forget(id)` | Soft-delete a memory: marks it no longer current (excluded from recall/the boot index) via the same reversible `valid_to` machinery as consolidation, rather than deleting the row. See [Export and permanent deletion](#export-and-permanent-deletion) for a real, permanent delete |

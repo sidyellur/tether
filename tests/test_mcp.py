@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import closing
 
 import pytest
 from mcp import ClientSession, StdioServerParameters
@@ -795,6 +796,47 @@ def _call_tools(calls, **extra_env):
                 return [await session.call_tool(name, args) for name, args in calls]
 
     return asyncio.run(run())
+
+
+@pytest.mark.parametrize("crystallize", [0, 1])
+@pytest.mark.parametrize("assoc", [0, 1])
+def test_crystallization_source_links_survive_restart(tmp_path, crystallize, assoc):
+    """#184: a named cluster needs its source ids even after the server exits."""
+    from tether.store import Store
+
+    db = tmp_path / "mem.db"
+    with closing(sqlite3.connect(db)) as conn:
+        s = Store(conn, "ci", lambda *a, **k: None, assoc=True, crystallize=True)
+        s.migrate()
+        ids = [s.remember("project", f"note {i}", "body")["id"] for i in range(3)]
+        s.link(ids[0], ids[1])
+        s.link(ids[1], ids[2])
+        assert [c["member_ids"] for c in s.crystallization_candidates()] == [ids]
+
+    result, = _call_tools([
+        ("remember", {"type": "reference", "title": "principle", "body": "summary",
+                      "crystallizes": ids}),
+    ], TETHER_DB=str(db), TETHER_CRYSTALLIZE=str(crystallize), TETHER_ASSOC=str(assoc))
+
+    # Re-enable both features to see whether the cluster really was named.
+    with closing(sqlite3.connect(db)) as conn:
+        s = Store(conn, "ci", lambda *a, **k: None, assoc=True, crystallize=True)
+        s.migrate()
+        rows = conn.execute("SELECT id FROM memories WHERE title='principle'").fetchall()
+        if crystallize and not assoc:
+            assert "TETHER_ASSOC" in _failed(result)
+            assert rows == []
+            expected = []
+        else:
+            saved = _ok(result)
+            assert saved["action"] == "created"
+            assert rows == [(saved["id"],)]
+            expected = [(saved["id"], i) for i in ids] if crystallize else []
+        edges = conn.execute(
+            "SELECT src, dst FROM edges WHERE kind='crystallized' ORDER BY dst").fetchall()
+        assert edges == expected
+        members = [c["member_ids"] for c in s.crystallization_candidates()]
+        assert members == ([] if expected else [ids])
 
 
 def test_rejected_calls_set_the_mcp_error_flag(tmp_path):
